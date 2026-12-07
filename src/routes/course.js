@@ -1,4 +1,5 @@
 const express = require('express');
+const { getScheduledTime } = require('../utils/scheduleTime');
 const router = express.Router();
 const Course = require('../models/Course');
 const User = require('../models/User');
@@ -426,24 +427,10 @@ router.get('/:courseId/grades', protect, async (req, res) => {
     });
     const assignmentSubmissionsMap = new Map(assignmentSubmissions.map(sub => [sub.assignment.toString(), sub]));
 
-    // Helper to convert date and time string to Date object in server timezone
+    // Times are read in the institution's timezone, not the server's.
     const getLocalDateTime = (dateField, timeStr) => {
-      const date = new Date(dateField);
-      const year = date.getFullYear();
-      const month = date.getMonth();
-      const day = date.getDate();
-
-      const match = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-      if (!match) return date;
-
-      let hours = parseInt(match[1], 10);
-      const minutes = parseInt(match[2], 10);
-      const ampm = match[3].toUpperCase();
-
-      if (ampm === 'PM' && hours < 12) hours += 12;
-      if (ampm === 'AM' && hours === 12) hours = 0;
-
-      return new Date(year, month, day, hours, minutes, 0, 0);
+      const result = getScheduledTime(dateField, timeStr);
+      return Number.isNaN(result.getTime()) ? new Date(dateField) : result;
     };
 
     const currentTime = new Date();
