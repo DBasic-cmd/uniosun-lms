@@ -1,4 +1,5 @@
 const express = require('express');
+const { getScheduledTime } = require('../utils/scheduleTime');
 const router = express.Router();
 const Test = require('../models/Test');
 const Question = require('../models/Question');
@@ -440,42 +441,8 @@ router.delete('/questions/:questionId', protect, verifyLecturer, async (req, res
 // PART 3: STUDENT TEST ENGINE
 // ==========================================
 
-// Interpret date-only values as local calendar dates and accept 12h or 24h times.
-const getLocalDateTime = (dateField, timeStr) => {
-  const dateKey = typeof dateField === 'string'
-    ? dateField.slice(0, 10)
-    : '';
-  const dateParts = /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
-    ? dateKey.split('-').map(Number)
-    : (() => {
-        const date = new Date(dateField);
-        return Number.isNaN(date.getTime())
-          ? []
-          : [date.getFullYear(), date.getMonth() + 1, date.getDate()];
-      })();
-  if (dateParts.length !== 3 || typeof timeStr !== 'string') return new Date(NaN);
-
-  const timeMatch = timeStr.match(/^(\d{1,2}):([0-5]\d)\s*(AM|PM)?$/i);
-  if (!timeMatch) return new Date(NaN);
-  let hours = Number(timeMatch[1]);
-  const minutes = Number(timeMatch[2]);
-  const ampm = timeMatch[3]?.toUpperCase();
-
-  if (ampm) {
-    if (hours < 1 || hours > 12) return new Date(NaN);
-    if (ampm === 'PM' && hours < 12) hours += 12;
-    if (ampm === 'AM' && hours === 12) hours = 0;
-  } else if (hours > 23) {
-    return new Date(NaN);
-  }
-
-  const [year, month, day] = dateParts;
-  const result = new Date(year, month - 1, day, hours, minutes, 0, 0);
-  if (result.getFullYear() !== year || result.getMonth() !== month - 1 || result.getDate() !== day) {
-    return new Date(NaN);
-  }
-  return result;
-};
+// Times are read in the institution's timezone, not the server's (see utils/scheduleTime).
+const getLocalDateTime = getScheduledTime;
 
 const isStudent = (user) => user.role === 'student';
 
