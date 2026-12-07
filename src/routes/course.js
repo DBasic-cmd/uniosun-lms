@@ -78,6 +78,10 @@ router.post('/create-course', protect, isAdmin, async (req, res) => {
       course: newCourse
     });
   } catch (err) {
+    // Unique index on { institutionId, courseCode }: a race past the check above.
+    if (err.code === 11000) {
+      return res.status(400).json({ error: "Course code already exists in this institution" });
+    }
     res.status(500).json({ error: err.message });
   }
 });

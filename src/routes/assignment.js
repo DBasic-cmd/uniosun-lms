@@ -9,6 +9,43 @@ const AssignmentSubmission = require('../models/AssignmentSubmission');
 const User = require('../models/User');
 const { protect } = require('../middleware/authMiddleware');
 const upload = require('../middleware/upload');
+const { generateDownloadUrl } = require('../utils/s3Helpers');
+const s3 = require('../config/s3');
+
+// Submissions store the S3 object URL; the bucket is private, so hand out
+// short-lived signed links instead. Missing links just mean no file preview.
+async function withFileLinks(submission) {
+  const plain = submission.toObject();
+  plain.viewUrl = '';
+  plain.downloadUrl = '';
+  try {
+    const key = decodeURIComponent(new URL(plain.fileUrl).pathname.replace(/^\//, ''));
+    // Keys look like course-materials/<upload timestamp>-<original name>.
+    plain.fileName = key.split('/').pop().replace(/^\d+-/, '');
+    if (!s3.isConfigured) return plain;
+    plain.viewUrl = await generateDownloadUrl(key, false);
+    plain.downloadUrl = await generateDownloadUrl(key, true);
+  } catch (err) {
+    plain.viewUrl = '';
+    plain.downloadUrl = '';
+  }
+  return plain;
+}
+
+// Stores the uploaded file (field "file") in S3, answering with a clear error
+// instead of a 500 stack trace when storage is missing or rejects the upload.
+function uploadSubmissionFile(req, res, next) {
+  if (!s3.isConfigured) {
+    return res.status(503).json({
+      error: "File storage isn't set up on this server, so assignments can't be submitted yet. Please contact your administrator.",
+    });
+  }
+  upload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    console.error('Assignment file upload failed:', err);
+    return res.status(502).json({ error: "Could not store your file. Please try again." });
+  });
+}
 
 // Helper middleware to verify lecturer role
 const verifyLecturer = (req, res, next) => {
@@ -297,7 +334,7 @@ router.get('/:assignmentId/submissions', protect, verifyLecturer, async (req, re
         ]
       });
 
-    res.json({ success: true, submissions });
+    res.json({ success: true, submissions: await Promise.all(submissions.map(withFileLinks)) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -578,7 +615,7 @@ router.get('/:assignmentId/groups/my-group', protect, async (req, res) => {
  *       403:
  *         description: Submitting user is not the group leader
  */
-router.post('/:assignmentId/submit', protect, upload.single('file'), async (req, res) => {
+router.post('/:assignmentId/submit', protect, uploadSubmissionFile, async (req, res) => {
   try {
     const assignmentId = req.params.assignmentId;
     const studentId = req.user.id;

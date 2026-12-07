@@ -427,7 +427,8 @@ router.get("/users", protect, async (req, res) => {
     }
 
     const users = await User.find(query)
-      .select("name email identifier role department status lastActive")
+      // enrolledCourses lets admin and lecturer pages count students per course.
+      .select("name email identifier role department status lastActive enrolledCourses")
       .sort({ createdAt: -1 });
 
     res.status(200).json({ count: users.length, users });

@@ -23,4 +23,7 @@ if (notConfigured.length) {
   );
 }
 
+// Lets routes skip handing out file links that could never work.
+s3.isConfigured = notConfigured.length === 0;
+
 module.exports = s3;
