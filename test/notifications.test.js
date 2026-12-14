@@ -98,3 +98,25 @@ test('replying to your own post with no other repliers notifies nobody', async (
   });
   assert.equal(inserted.length, 0);
 });
+
+test('an approved unenroll request tells the student they were removed', async () => {
+  const student = id();
+  const admin = id();
+  const { notifyUnenrollDecision } = require('../src/services/notifications');
+  await notifyUnenrollDecision({
+    request: { student, status: 'approved', adminNote: 'Approved by HOD', decidedBy: admin },
+    course,
+  });
+  assert.equal(inserted.length, 1);
+  assert.equal(String(inserted[0].recipient), String(student));
+  assert.equal(inserted[0].type, 'enrollment');
+  assert.match(inserted[0].title, /BIO101.*approved/);
+  assert.match(inserted[0].message, /Approved by HOD/);
+});
+
+test('a rejected unenroll request tells the student they are still enrolled', async () => {
+  const { notifyUnenrollDecision } = require('../src/services/notifications');
+  await notifyUnenrollDecision({ request: { student: id(), status: 'rejected', adminNote: '' }, course });
+  assert.match(inserted[0].title, /not approved/);
+  assert.match(inserted[0].message, /still enrolled/);
+});

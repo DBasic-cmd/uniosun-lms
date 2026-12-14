@@ -8,6 +8,7 @@ const Group = require('../models/Group');
 const AssignmentSubmission = require('../models/AssignmentSubmission');
 const User = require('../models/User');
 const { protect } = require('../middleware/authMiddleware');
+const multer = require('multer');
 const upload = require('../middleware/upload');
 const { generateDownloadUrl } = require('../utils/s3Helpers');
 const s3 = require('../config/s3');
@@ -18,6 +19,8 @@ async function withFileLinks(submission) {
   const plain = submission.toObject();
   plain.viewUrl = '';
   plain.downloadUrl = '';
+  plain.fileName = '';
+  if (!plain.fileUrl) return plain; // typed-answer-only submission
   try {
     const key = decodeURIComponent(new URL(plain.fileUrl).pathname.replace(/^\//, ''));
     // Keys look like course-materials/<upload timestamp>-<original name>.
@@ -34,7 +37,39 @@ async function withFileLinks(submission) {
 
 // Stores the uploaded file (field "file") in S3, answering with a clear error
 // instead of a 500 stack trace when storage is missing or rejects the upload.
-function uploadSubmissionFile(req, res, next) {
+const MAX_TEXT_ANSWER = 20000;
+
+// What the lecturer's "Submission Type" asks students to hand in.
+function submissionRules(submissionType) {
+  const type = String(submissionType || 'File Upload').toLowerCase();
+  const text = type.includes('text');
+  const file = !text || type.includes('file');
+  return { file, text };
+}
+
+// Parses text fields only; a file sent to a typed-answer assignment is refused.
+const textOnlyParser = multer().none();
+
+async function uploadSubmissionFile(req, res, next) {
+  let assignment;
+  try {
+    if (mongoose.Types.ObjectId.isValid(req.params.assignmentId)) {
+      assignment = await Assignment.findById(req.params.assignmentId);
+    }
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+  if (!assignment) return res.status(404).json({ error: "Assignment not found" });
+  req.assignment = assignment;
+  req.submissionRules = submissionRules(assignment.submissionType);
+
+  if (!req.submissionRules.file) {
+    return textOnlyParser(req, res, (err) => {
+      if (!err) return next();
+      return res.status(400).json({ error: "This assignment takes a typed answer, not a file." });
+    });
+  }
+
   if (!s3.isConfigured) {
     return res.status(503).json({
       error: "File storage isn't set up on this server, so assignments can't be submitted yet. Please contact your administrator.",
@@ -602,11 +637,14 @@ router.get('/:assignmentId/groups/my-group', protect, async (req, res) => {
  *         multipart/form-data:
  *           schema:
  *             type: object
- *             required: [file]
  *             properties:
  *               file:
  *                 type: string
  *                 format: binary
+ *                 description: Required unless the assignment's submissionType is "Text Entry"
+ *               textAnswer:
+ *                 type: string
+ *                 description: Required when the submissionType includes "Text Entry"
  *     responses:
  *       201:
  *         description: Assignment submitted successfully
@@ -620,12 +658,20 @@ router.post('/:assignmentId/submit', protect, uploadSubmissionFile, async (req, 
     const assignmentId = req.params.assignmentId;
     const studentId = req.user.id;
 
-    if (!req.file) {
+    const assignment = req.assignment;
+    const rules = req.submissionRules;
+    // Form uploads send line breaks as \r\n; store them as typed.
+    const textAnswer = String(req.body?.textAnswer || '').replace(/\r\n?/g, '\n').trim();
+
+    if (rules.file && !req.file) {
       return res.status(400).json({ error: "Please upload an assignment document." });
     }
-
-    const assignment = await Assignment.findById(assignmentId);
-    if (!assignment) return res.status(404).json({ error: "Assignment not found" });
+    if (rules.text && !textAnswer) {
+      return res.status(400).json({ error: "Please type your answer before submitting." });
+    }
+    if (textAnswer.length > MAX_TEXT_ANSWER) {
+      return res.status(400).json({ error: `Your answer is too long. Keep it under ${MAX_TEXT_ANSWER} characters.` });
+    }
 
     // Validate deadline
     if (new Date() > new Date(assignment.dueDate)) {
@@ -634,7 +680,8 @@ router.post('/:assignmentId/submit', protect, uploadSubmissionFile, async (req, 
 
     let submissionPayload = {
       assignment: assignmentId,
-      fileUrl: req.file.location, // S3 URL returned by Multer-S3 middleware
+      fileUrl: req.file?.location || '', // S3 URL returned by Multer-S3 middleware
+      textAnswer: rules.text ? textAnswer : '',
       submittedBy: studentId
     };
 
@@ -673,7 +720,7 @@ router.post('/:assignmentId/submit', protect, uploadSubmissionFile, async (req, 
     res.status(201).json({
       success: true,
       message: "Assignment submitted successfully.",
-      submission
+      submission: await withFileLinks(submission)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -741,7 +788,39 @@ router.get('/courses/:courseId', protect, async (req, res) => {
     }
 
     const assignments = await Assignment.find(query).sort({ dueDate: 1 });
-    res.json({ success: true, assignments });
+    if (req.user.role !== 'student' || !assignments.length) {
+      return res.json({ success: true, assignments });
+    }
+
+    // Students also get what they (or their group) already handed in.
+    const assignmentIds = assignments.map((a) => a._id);
+    const groups = await Group.find({ assignment: { $in: assignmentIds }, members: req.user._id }).select('_id');
+    const submissions = await AssignmentSubmission.find({
+      assignment: { $in: assignmentIds },
+      $or: [{ student: req.user._id }, { group: { $in: groups.map((g) => g._id) } }],
+    });
+    const byAssignment = new Map();
+    for (const submission of submissions) {
+      byAssignment.set(String(submission.assignment), await withFileLinks(submission));
+    }
+    res.json({
+      success: true,
+      assignments: assignments.map((a) => {
+        const mine = byAssignment.get(String(a._id));
+        return {
+          ...a.toObject(),
+          mySubmission: mine ? {
+            id: mine._id,
+            textAnswer: mine.textAnswer || '',
+            fileName: mine.fileName || '',
+            viewUrl: mine.viewUrl,
+            submittedAt: mine.submittedAt || mine.createdAt,
+            score: mine.score ?? null,
+            feedback: mine.feedback || '',
+          } : null,
+        };
+      }),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

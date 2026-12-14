@@ -29,6 +29,7 @@ const assignmentRoutes = require('./src/routes/assignment');
 const forumRoutes = require('./src/routes/forum');
 const institutionRoutes = require('./src/routes/institution');
 const facultyRoutes = require('./src/routes/faculty');
+const unenrollRoutes = require('./src/routes/unenroll');
 
 // Swagger definition
 const swaggerOptions = {
@@ -81,6 +82,7 @@ app.use('/api/assignments', assignmentRoutes);
 app.use('/api/forum', forumRoutes);
 app.use('/api/institutions', institutionRoutes);
 app.use('/api/faculties', facultyRoutes);
+app.use('/api/unenroll-requests', unenrollRoutes);
 
 // Database Connection
 mongoose.connect(process.env.MONGO_URI)
