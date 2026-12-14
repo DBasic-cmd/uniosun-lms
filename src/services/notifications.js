@@ -72,4 +72,22 @@ function safely(task) {
   return task().catch((error) => console.error('Could not create notifications:', error));
 }
 
-module.exports = { notifyNewPost, notifyReply, safely, AUDIENCE_BY_POST_TYPE };
+// Tells the student how the admin decided their unenroll request.
+async function notifyUnenrollDecision({ request, course }) {
+  const approved = request.status === 'approved';
+  const label = course ? `${course.courseCode}: ${course.title}` : 'the course';
+  const note = request.adminNote ? ` Admin's note: ${preview(request.adminNote)}` : '';
+  await createFor([request.student], {
+    type: 'enrollment',
+    title: approved
+      ? `Your request to unenroll from ${label} was approved`
+      : `Your request to unenroll from ${label} was not approved`,
+    message: (approved
+      ? 'You have been removed from this course. Your past submissions and grades are kept.'
+      : 'You are still enrolled in this course.') + note,
+    course: course?._id,
+    actor: request.decidedBy,
+  });
+}
+
+module.exports = { notifyNewPost, notifyReply, notifyUnenrollDecision, safely, AUDIENCE_BY_POST_TYPE };
